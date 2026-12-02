@@ -24,4 +24,9 @@ The bot is deterministic: float64 closes, no clock, no environment, no randomnes
 
 ## Dev grade (local)
 
-Graded with the kit's `grade-local` on the frozen 24h dev window (1 Dec 04:00 UTC – 2 Dec 04:00 UTC). See the commit history / report for the exact numbers.
+Graded with the kit's `grade-local` on the frozen 24h dev window (1 Dec 04:00 UTC – 2 Dec 04:00 UTC), `--driver process` (the VM has no Docker daemon):
+
+- **net PnL +7.192955 USDC** (return +0.72%, 90% interval +1.79 .. +13.19 USDC)
+- **25 trades** over 3 symbols (NVDAX +4.79, TSLAX +1.81, QQQX +0.60, SPYX 0), win rate 0.64
+- **max drawdown 0.35%**, fees 5.53 USDC (net PnL at 2x fees still +1.66 USDC)
+- guardrails met; L1 regrade reproduced byte for byte; `result_sha256 bb016c558b8369e267f1d5209ab7928f58a57dc3f0f132edabcb37f8cfc395e1` (stable across repeated runs; the server's hash will differ — it grades under Docker with Node 22.23.4, this VM runs Node 24.22.1)
