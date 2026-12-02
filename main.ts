@@ -22,9 +22,15 @@
 //   - Size: 25% of equity on entry; one scale-in of 10% of equity if
 //     the symbol plunges again while held and the position is still
 //     under 35% of equity.
-//   - Exits, per position (entry price = volume-weighted fill price):
+//   - Exits, per position (reference price = the close the entry was
+//     decided on, averaged by fill size across scale-ins):
 //       sell half at +100 bps (bank the bounce early),
 //       sell the rest at +150 bps, or -80 bps stop, or after 120 bars.
+//     The reference is the decision close, not the fill price: a fill
+//     lands ~15-20 bps above the decision close (slippage + impact),
+//     so measuring from the fill would push the target further away
+//     and pull the stop closer. The decision close is recovered from
+//     each fill's client_id, which the bot assigns itself.
 //   - Caps: never more than 35% of equity in one symbol (the harness
 //     cap is 50%); entries use max_slippage 100 bps, exits 300 bps so
 //     a stop always gets out instead of being refused into a gap.
@@ -52,14 +58,16 @@ const EXIT_SLIPPAGE_BPS = 300;
 const BPS = 10000;
 
 interface PositionTrack {
-  entryPrice: number; // volume-weighted average fill price (price units)
-  entrySeq: number; // seq of the batch the first fill arrived in
+  refPrice: number; // qty-weighted average of the decision closes of its buys
+  entrySeq: number; // seq of the batch the first buy was decided on
   partialTaken: boolean; // half already sold at TP1
 }
 
 const closes = new Map<string, number[]>();
 const track = new Map<string, PositionTrack>();
 const cooldownUntil = new Map<string, number>();
+// client_id -> the close the buy was decided on (and its seq).
+const buyRefs = new Map<string, { price: number; seq: number }>();
 
 function trailingReturn(history: number[], n: number): number | null {
   if (history.length <= n) return null;
@@ -70,24 +78,33 @@ function trailingReturn(history: number[], n: number): number | null {
 }
 
 function onBatch(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
-  // Fold fills first: they are the only record of what we paid.
+  // Fold fills first: they are the only record of what was bought.
+  // Each buy fill is matched to its decision close via its client_id.
   for (const fill of batch.fills) {
     if (fill.status !== 'filled') continue;
     if (fill.side === 'buy') {
       const qty = Number(BigInt(fill.qty));
-      const price = Number(BigInt(fill.price));
+      const ref = buyRefs.get(fill.client_id);
+      buyRefs.delete(fill.client_id);
+      // Fall back to the fill price if the decision close is unknown.
+      const price = ref === undefined ? Number(BigInt(fill.price)) : ref.price;
+      const seq = ref === undefined ? batch.seq : ref.seq;
       const prev = track.get(fill.symbol);
       if (prev === undefined) {
-        track.set(fill.symbol, { entryPrice: price, entrySeq: batch.seq, partialTaken: false });
+        track.set(fill.symbol, { refPrice: price, entrySeq: seq, partialTaken: false });
       } else {
-        // Keep the entry price as the qty-weighted average of fills.
+        // Keep the reference as the qty-weighted average of decision closes.
         const held = state.positions.get(fill.symbol);
         const heldQty = held === undefined ? 0 : Number(BigInt(held.qty));
         const oldQty = Math.max(heldQty - qty, 0);
         const w = oldQty + qty;
-        if (w > 0) prev.entryPrice = (prev.entryPrice * oldQty + price * qty) / w;
+        if (w > 0) prev.refPrice = (prev.refPrice * oldQty + price * qty) / w;
       }
     }
+  }
+  // A buy with no fill two batches later was rejected: drop its ref.
+  for (const [id, ref] of [...buyRefs.entries()]) {
+    if (ref.seq < batch.seq - 2) buyRefs.delete(id);
   }
   // Drop tracks for positions the account no longer holds.
   for (const sym of [...track.keys()]) {
@@ -123,7 +140,7 @@ function onBatch(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
     if (heldQty > 0n) {
       const t = track.get(symbol);
       if (t === undefined) continue; // no entry record: hold until the harness flattens
-      const changeBps = ((close - t.entryPrice) / t.entryPrice) * BPS;
+      const changeBps = ((close - t.refPrice) / t.refPrice) * BPS;
       const heldBars = batch.seq - t.entrySeq;
 
       // Scale-in: the symbol plunged again and stabilised while held,
@@ -138,7 +155,9 @@ function onBatch(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
       ) {
         const size = Math.min((equity * ADD_SIZE_BPS) / BPS, cashLeft);
         if (size >= 1_000_000) {
-          orders.push({ side: 'buy', symbol, notional_quote_units: BigInt(Math.floor(size)), max_slippage_bps: ENTRY_SLIPPAGE_BPS });
+          const clientId = `b${batch.seq}${symbol}`;
+          buyRefs.set(clientId, { price: close, seq: batch.seq });
+          orders.push({ side: 'buy', symbol, notional_quote_units: BigInt(Math.floor(size)), max_slippage_bps: ENTRY_SLIPPAGE_BPS, client_id: clientId });
           cashLeft -= size;
         }
         continue;
@@ -170,7 +189,9 @@ function onBatch(state: BarsState, batch: Batch): (BuyInput | SellInput)[] {
     if (dip * BPS > -DIP_BPS || stab < 0) continue;
     const size = Math.min((equity * ENTRY_SIZE_BPS) / BPS, cashLeft);
     if (size < 1_000_000) continue; // below the 1 USDC minimum
-    orders.push({ side: 'buy', symbol, notional_quote_units: BigInt(Math.floor(size)), max_slippage_bps: ENTRY_SLIPPAGE_BPS });
+    const clientId = `b${batch.seq}${symbol}`;
+    buyRefs.set(clientId, { price: close, seq: batch.seq });
+    orders.push({ side: 'buy', symbol, notional_quote_units: BigInt(Math.floor(size)), max_slippage_bps: ENTRY_SLIPPAGE_BPS, client_id: clientId });
     cashLeft -= size;
   }
   return orders;
