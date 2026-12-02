@@ -11,7 +11,7 @@
 // dev). The edge that survives the fee is the bounce after a fast drop:
 // a 10-bar fall of 40+ bps that has flattened over the last 3 bars
 // tends to recover over the next 1-2 hours. So the bot trades rarely,
-// holds up to 2 hours, and never chases a falling knife.
+// holds up to 1 hour, and never chases a falling knife.
 //
 // Rules (all constants below, all decisions from bar closes only):
 //   - Entry, per symbol, when it holds nothing there:
@@ -25,7 +25,11 @@
 //   - Exits, per position (reference price = the close the entry was
 //     decided on, averaged by fill size across scale-ins):
 //       sell half at +100 bps (bank the bounce early),
-//       sell the rest at +150 bps, or -80 bps stop, or after 120 bars.
+//       sell the rest at +120 bps, or -80 bps stop, or after 60 bars.
+//     The 60-bar time stop is the load-bearing exit: on the dev window
+//     the bounce after a plunge peaks inside the first hour and then
+//     fades, so a position still held after an hour is closed rather
+//     than left to drift back (a 120-bar stop gives the profit back).
 //     The reference is the decision close, not the fill price: a fill
 //     lands ~15-20 bps above the decision close (slippage + impact),
 //     so measuring from the fill would push the target further away
@@ -48,9 +52,9 @@ const ENTRY_SIZE_BPS = 2500; // 25% of equity on entry
 const ADD_SIZE_BPS = 1000; // 10% of equity on a scale-in
 const MAX_POS_BPS = 3500; // 35% of equity: never hold more in one symbol
 const TP1_BPS = 100; // partial take-profit: sell half
-const TP_BPS = 150; // full take-profit
+const TP_BPS = 120; // full take-profit
 const SL_BPS = 80; // stop loss
-const MAX_HOLD_BARS = 120; // time stop: 2 hours
+const MAX_HOLD_BARS = 60; // time stop: 1 hour (the bounce fades after that)
 const COOLDOWN_BARS = 15; // bars to wait after a full exit before re-entry
 const WARMUP_BARS = 60; // history needed before the first signal
 const ENTRY_SLIPPAGE_BPS = 100;
